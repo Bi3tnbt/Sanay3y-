@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#1565c0">
+<title>صنايعي قريب</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:system-ui,sans-serif;background:#eef1f5;color:#1c1e21;padding-bottom:70px}
+header{background:#1565c0;color:#fff;padding:12px 16px;font-size:20px;font-weight:700;display:flex;justify-content:space-between;align-items:center}
+main{max-width:600px;margin:auto;padding:10px}
+.card{background:#fff;border-radius:12px;padding:12px;margin-bottom:10px;box-shadow:0 1px 3px #0002}
+input,select,textarea,button{font:inherit;width:100%;padding:10px;border-radius:8px;border:1px solid #ccd0d5;margin:4px 0;background:#fff;color:#1c1e21}
+button{background:#1565c0;color:#fff;border:0;cursor:pointer}
+button.light{background:#e4e6eb;color:#1c1e21}
+button.small{width:auto;padding:6px 12px;font-size:14px}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:#fff;border-top:1px solid #ddd;z-index:1000}
+nav button{background:none;color:#65676b;margin:0;border-radius:0;padding:14px 2px;font-size:14px}
+nav button.on{color:#1565c0;font-weight:700}
+.row{display:flex;gap:8px;align-items:center}
+.avatar{width:44px;height:44px;border-radius:50%;object-fit:cover;background:#d0d7e2;flex:none}
+.photo{width:100%;border-radius:8px;margin-top:8px}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+.grid img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:8px}
+.muted{color:#65676b;font-size:13px}
+.text{white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0}
+.comment{background:#f0f2f5;border-radius:10px;padding:8px;margin:6px 0;overflow-wrap:anywhere}
+.mine{background:#d6e9ff}
+#map{height:300px;border-radius:12px;margin-bottom:10px}
+</style>
+</head>
+<body>
+<header><span>صنايعي قريب</span><span id="headerAction"></span></header>
+<main id="app">جاري التحميل...</main>
+<nav id="nav" hidden></nav>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const db = window.supabase.createClient(
+  'https://agvfrcnohghmlhfsqgqm.supabase.co',
+  'sb_publishable_HE6EntdVE-w1vc7aNM2jRw_iCzgu5cF');
+
+const SPECIALTIES = ['سباك','كهربائي','نجار','نقاش','محار','مبلط سيراميك','حداد','ألوميتال','فني تكييف','جبس بورد','مهندس مدني','مهندس معماري','مهندس ديكور'];
+const ROLES = {customer:'عميل', craftsman:'صنايعي', engineer:'مهندس'};
+const app = document.getElementById('app');
+const nav = document.getElementById('nav');
+let me = null, isAdmin = false, tab = 'feed', timer = null, screen = 0;
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const safeUrl = u => /^https:\/\//.test(u || '') ? esc(u) : '';
+const avatar = p => safeUrl(p?.avatar_url) ? `<img class="avatar" src="${safeUrl(p.avatar_url)}" alt="">` : `<span class="avatar"></span>`;
+const when = d => new Date(d).toLocaleString('ar-EG', {dateStyle:'medium', timeStyle:'short'});
+const options = sel => SPECIALTIES.map(s => `<option ${s===sel?'selected':''}>${s}</option>`).join('');
+
+// Throws on any database error so it can be shown to the user
+async function ask(query) {
+  const {data, error} = await query;
+  if (error) throw error;
+  return data;
+}
+window.addEventListener('unhandledrejection', e => alert('حصل خطأ: ' + (e.reason?.message || e.reason)));
+
+async function upload(file) {
+  const img = await createImageBitmap(file);
+  const scale = Math.min(1, 1280 / Math.max(img.width, img.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = img.width * scale;
+  canvas.height = img.height * scale;
+  canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+  const blob = await new Promise(r => canvas.toBlob(r, 'image/jpeg', 0.8));
+  const path = `${me.id}/${crypto.randomUUID()}.jpg`;
+  await ask(db.storage.from('images').upload(path, blob, {contentType:'image/jpeg'}));
+  return db.storage.from('images').getPublicUrl(path).data.publicUrl;
+}
+
+const myPosition = () => new Promise((ok, fail) =>
+  navigator.geolocation.getCurrentPosition(p => ok(p.coords),
+    () => fail(new Error('لازم تسمح للتطبيق يعرف موقعك')), {enableHighAccuracy:true, timeout:15000}));
+
+// ---------- login ----------
+function authScreen() {
+  nav.hidden = true;
+  $('headerAction').innerHTML = '';
+  app.innerHTML = `<div class="card">
+    <h3>دخول أو حساب جديد</h3>
+    <input id="email" type="email" placeholder="البريد الإلكتروني" dir="ltr">
+    <input id="pass" type="password" placeholder="كلمة السر (6 حروف على الأقل)" dir="ltr">
+    <button id="login">دخول</button>
+    <hr>
+    <p class="muted">لو حساب جديد اكمل البيانات دي:</p>
+    <input id="name" placeholder="الاسم بالكامل">
+    <select id="role">${Object.entries(ROLES).map(([k,v]) => `<option value="${k}">${v}</option>`).join('')}</select>
+    <button id="signup" class="light">إنشاء حساب</button></div>`;
+  const creds = () => ({email: $('email').value.trim(), password: $('pass').value});
+  $('login').onclick = async () => { await ask(db.auth.signInWithPassword(creds())); start(); };
+  $('signup').onclick = async () => {
+    if (!$('name').value.trim()) return alert('اكتب اسمك');
+    const data = await ask(db.auth.signUp({...creds(),
+      options:{data:{full_name: $('name').value.trim(), role: $('role').value}}}));
+    if (data.session) start(); else alert('تم. افتح بريدك وأكد الحساب ثم ادخل.');
+  };
+}
+
+// ---------- feed ----------
+async function feed(id) {
+  const posts = await ask(db.from('posts').select(`*, author:profiles!posts_user_id_fkey(id,full_name,role,avatar_url),
+    comments(id,body,created_at,user_id,author:profiles!comments_user_id_fkey(full_name)), likes(user_id)`)
+    .order('created_at', {ascending:false}).limit(30));
+  if (id !== screen) return;
+  app.innerHTML = `<div class="card">
+      <textarea id="body" rows="3" maxlength="3000" placeholder="اكتب بوست..."></textarea>
+      <input id="file" type="file" accept="image/*">
+      <button id="publish">نشر</button></div>` +
+    (posts.map(p => {
+      const liked = p.likes.some(l => l.user_id === me.id);
+      return `<div class="card" data-post="${p.id}">
+        <div class="row" data-profile="${p.author.id}">${avatar(p.author)}<div>
+          <b>${esc(p.author.full_name)}</b><div class="muted">${ROLES[p.author.role]} · ${when(p.created_at)}</div></div></div>
+        <div class="text">${esc(p.body)}</div>
+        ${p.image_url ? `<img class="photo" src="${safeUrl(p.image_url)}" alt="">` : ''}
+        <div class="row">
+          <button class="small light" data-like="${liked?1:0}">${liked?'❤️':'🤍'} ${p.likes.length}</button>
+          ${p.user_id === me.id || isAdmin ? '<button class="small light" data-delete>حذف</button>' : ''}
+          ${p.user_id !== me.id ? '<button class="small light" data-report>بلاغ</button>' : ''}
+        </div>
+        ${p.comments.sort((a,b) => a.id - b.id).map(c => `<div class="comment"><b>${esc(c.author.full_name)}</b><br>${esc(c.body)}
+          ${c.user_id === me.id || isAdmin ? `<br><button class="small light" data-delcomment="${c.id}">حذف</button>` : ''}</div>`).join('')}
+        <div class="row"><input maxlength="1000" placeholder="اكتب تعليق..."><button class="small" data-comment>إرسال</button></div>
+      </div>`;
+    }).join('') || '<p class="muted">مفيش بوستات لسه.</p>');
+
+  $('publish').onclick = async e => {
+    const body = $('body').value.trim();
+    if (!body) return alert('اكتب حاجة الأول');
+    e.target.disabled = true;
+    try {
+      const file = $('file').files[0];
+      await ask(db.from('posts').insert({body, image_url: file ? await upload(file) : null}));
+      render();
+    } finally { e.target.disabled = false; }
+  };
+  app.querySelectorAll('[data-post]').forEach(card => card.onclick = async e => {
+    const post_id = Number(card.dataset.post), t = e.target;
+    const who = t.closest('[data-profile]');
+    if (who) return profile(who.dataset.profile);
+    if ('like' in t.dataset) {
+      await ask(t.dataset.like === '1'
+        ? db.from('likes').delete().match({post_id, user_id: me.id})
+        : db.from('likes').insert({post_id}));
+    } else if ('comment' in t.dataset) {
+      const body = t.previousElementSibling.value.trim();
+      if (!body) return;
+      await ask(db.from('comments').insert({post_id, body}));
+    } else if ('delcomment' in t.dataset) {
+      if (!confirm('تحذف التعليق؟')) return;
+      await ask(db.from('comments').delete().eq('id', t.dataset.delcomment));
+    } else if ('delete' in t.dataset) {
+      if (!confirm('تحذف البوست؟')) return;
+      await ask(db.from('posts').delete().eq('id', post_id));
+    } else if ('report' in t.dataset) {
+      const reason = prompt('سبب البلاغ؟');
+      if (reason) { await ask(db.from('reports').insert({post_id, reason})); alert('وصل البلاغ'); }
+      return;
+    } else return;
+    render();
+  });
+}
+
+// ---------- nearby map ----------
+async function nearby(id) {
+  app.innerHTML = `<div class="card"><select id="spec"><option value="">كل التخصصات</option>${options()}</select>
+    <button id="find">اعرض الأقرب ليا</button></div><div id="map"></div><div id="list"></div>`;
+  const map = L.map('map').setView([30.0131, 31.2089], 12);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {attribution:'© OpenStreetMap'}).addTo(map);
+  const layer = L.layerGroup().addTo(map);
+  $('find').onclick = async () => {
+    const here = await myPosition();
+    const list = await ask(db.rpc('nearby_workers', {my_lat: here.latitude, my_lng: here.longitude, wanted: $('spec').value || null}));
+    if (id !== screen) return;
+    layer.clearLayers();
+    map.setView([here.latitude, here.longitude], 13);
+    L.circleMarker([here.latitude, here.longitude], {color:'red'}).bindPopup('أنت هنا').addTo(layer);
+    list.forEach(w => L.marker([w.approx_lat, w.approx_lng]).bindPopup(esc(w.full_name) + '<br>' + esc(w.specialty)).addTo(layer));
+    $('list').innerHTML = list.map(w => `<div class="card row" data-id="${w.id}">${avatar(w)}<div>
+      <b>${esc(w.full_name)}</b><div class="muted">${esc(w.specialty || ROLES[w.role])} · حوالي ${w.distance_km} كم</div></div></div>`).join('')
+      || '<p class="muted">مفيش حد متسجل ومعتمد لسه.</p>';
+    $('list').querySelectorAll('[data-id]').forEach(el => el.onclick = () => profile(el.dataset.id));
+  };
+}
+
+// ---------- someone's profile ----------
+async function profile(userId) {
+  const id = ++screen;
+  clearInterval(timer);
+  const p = await ask(db.from('profiles').select('*').eq('id', userId).single());
+  const photos = await ask(db.from('work_photos').select('*').eq('user_id', userId).order('id', {ascending:false}));
+  if (id !== screen) return;
+  app.innerHTML = `<div class="card"><div class="row">${avatar(p)}<div><b>${esc(p.full_name)}</b>
+      <div class="muted">${ROLES[p.role]} ${esc(p.specialty)} · ${esc(p.area)}</div></div></div>
+    <div class="text">${esc(p.bio)}</div>
+    ${userId !== me.id ? '<button id="contact">💬 تواصل</button>' : ''}</div>
+    <div class="grid">${photos.map(x => `<img src="${safeUrl(x.image_url)}" alt="">`).join('')}</div>`;
+  if ($('contact')) $('contact').onclick = () => chat(p);
+}
+
+// ---------- messages ----------
+async function inbox(id) {
+  const msgs = await ask(db.from('messages').select('*').order('id', {ascending:false}).limit(200));
+  const last = new Map();
+  msgs.forEach(m => {
+    const other = m.sender_id === me.id ? m.receiver_id : m.sender_id;
+    if (!last.has(other)) last.set(other, m);
+  });
+  const people = last.size ? await ask(db.from('profiles').select('*').in('id', [...last.keys()])) : [];
+  if (id !== screen) return;
+  const byId = Object.fromEntries(people.map(p => [p.id, p]));
+  app.innerHTML = [...last].map(([uid, m]) => `<div class="card row" data-id="${uid}">${avatar(byId[uid])}<div>
+    <b>${esc(byId[uid]?.full_name)}</b><div class="muted">${esc(m.body.slice(0, 40))}</div></div></div>`).join('')
+    || '<p class="muted">مفيش رسائل لسه.</p>';
+  app.querySelectorAll('[data-id]').forEach(el => el.onclick = () => chat(byId[el.dataset.id]));
+}
+
+async function chat(person) {
+  const id = ++screen;
+  clearInterval(timer);
+  app.innerHTML = `<div class="card"><b>${esc(person.full_name)}</b><div id="msgs"></div>
+    <div class="row"><input id="msg" maxlength="2000" placeholder="رسالتك..."><button id="send" class="small">إرسال</button></div></div>`;
+  const load = async () => {
+    const list = await ask(db.from('messages').select('*')
+      .or(`and(sender_id.eq.${me.id},receiver_id.eq.${person.id}),and(sender_id.eq.${person.id},receiver_id.eq.${me.id})`)
+      .order('id', {ascending:false}).limit(100));
+    if (id !== screen) return;
+    $('msgs').innerHTML = list.reverse().map(m => `<div class="comment ${m.sender_id === me.id ? 'mine' : ''}">${esc(m.body)}
+      <div class="muted">${when(m.created_at)}</div></div>`).join('');
+  };
+  $('send').onclick = async () => {
+    const body = $('msg').value.trim();
+    if (!body) return;
+    await ask(db.from('messages').insert({receiver_id: person.id, body}));
+    $('msg').value = '';
+    load();
+  };
+  await load();
+  if (id === screen) timer = setInterval(load, 5000);
+}
+
+// ---------- my account ----------
+async function account(id) {
+  me = await ask(db.from('profiles').select('*').eq('id', me.id).single());
+  const worker = me.role !== 'customer';
+  const photos = worker ? await ask(db.from('work_photos').select('*').eq('user_id', me.id).order('id', {ascending:false})) : [];
+  if (id !== screen) return;
+  app.innerHTML = `<div class="card">
+    <div class="row">${avatar(me)}<div><b>${ROLES[me.role]}</b>
+      <div class="muted">${worker ? (me.approved ? '✅ حسابك معتمد' : '⏳ في انتظار مراجعة الإدارة') : ''}</div></div></div>
+    <label class="muted">صورتك</label><input id="pic" type="file" accept="image/*">
+    <input id="name" value="${esc(me.full_name)}" placeholder="الاسم">
+    ${worker ? `<select id="spec"><option value="">اختار تخصصك</option>${options(me.specialty)}</select>` : ''}
+    <input id="area" value="${esc(me.area)}" placeholder="المنطقة (مثلاً: فيصل)">
+    <textarea id="bio" rows="3" placeholder="نبذة عنك">${esc(me.bio)}</textarea>
+    <button id="save">حفظ</button>
+    ${worker ? '<button id="loc" class="light">📍 سجل موقع شغلي (وأنت في المكان)</button>' : ''}</div>
+    ${worker ? `<div class="card"><b>صور شغلك</b><input id="work" type="file" accept="image/*">
+      <div class="grid">${photos.map(x => `<img src="${safeUrl(x.image_url)}" data-photo="${x.id}" alt="">`).join('')}</div>
+      <div class="muted">اضغط على الصورة لحذفها</div></div>` : ''}`;
+  $('save').onclick = async () => {
+    const changes = {full_name: $('name').value.trim(), area: $('area').value.trim(), bio: $('bio').value.trim()};
+    if (worker) changes.specialty = $('spec').value || null;
+    if ($('pic').files[0]) changes.avatar_url = await upload($('pic').files[0]);
+    await ask(db.from('profiles').update(changes).eq('id', me.id));
+    alert('تم الحفظ');
+    render();
+  };
+  if (!worker) return;
+  $('loc').onclick = async () => {
+    const here = await myPosition();
+    await ask(db.from('locations').upsert({user_id: me.id, lat: here.latitude, lng: here.longitude}));
+    alert('تم تسجيل موقعك. العملاء هيشوفوه بشكل تقريبي.');
+  };
+  $('work').onchange = async () => {
+    await ask(db.from('work_photos').insert({image_url: await upload($('work').files[0])}));
+    render();
+  };
+  app.querySelectorAll('[data-photo]').forEach(img => img.onclick = async () => {
+    if (!confirm('تحذف الصورة؟')) return;
+    await ask(db.from('work_photos').delete().eq('id', img.dataset.photo));
+    render();
+  });
+}
+
+// ---------- admin ----------
+async function admin(id) {
+  const workers = await ask(db.from('profiles').select('*').in('role', ['craftsman','engineer']).order('created_at', {ascending:false}));
+  const reports = await ask(db.from('reports').select('*').order('id', {ascending:false}).limit(50));
+  if (id !== screen) return;
+  app.innerHTML = '<h3>الصنايعية والمهندسين</h3>' + workers.map(w => `<div class="card">
+      <b data-open="${w.id}">${esc(w.full_name)}</b><div class="muted">${ROLES[w.role]} ${esc(w.specialty)} · ${esc(w.area)}</div>
+      <button class="small ${w.approved ? 'light' : ''}" data-id="${w.id}" data-value="${w.approved ? '' : '1'}">${w.approved ? 'إلغاء الاعتماد' : 'اعتماد'}</button></div>`).join('')
+    + '<h3>البلاغات</h3>' + (reports.map(r => `<div class="card">${esc(r.reason)}<div class="muted">بوست رقم ${r.post_id ?? '-'}</div>
+      ${r.post_id ? `<button class="small light" data-remove="${r.post_id}">حذف البوست</button>` : ''}</div>`).join('') || '<p class="muted">مفيش بلاغات.</p>');
+  app.querySelectorAll('[data-open]').forEach(el => el.onclick = () => profile(el.dataset.open));
+  app.querySelectorAll('[data-id]').forEach(b => b.onclick = async () => {
+    await ask(db.rpc('set_approval', {worker: b.dataset.id, value: !!b.dataset.value}));
+    render();
+  });
+  app.querySelectorAll('[data-remove]').forEach(b => b.onclick = async () => {
+    if (!confirm('تحذف البوست؟')) return;
+    await ask(db.from('posts').delete().eq('id', b.dataset.remove));
+    render();
+  });
+}
+
+// ---------- navigation ----------
+const TABS = {feed:['🏠 الرئيسية', feed], nearby:['📍 الأقرب', nearby], inbox:['💬 الرسائل', inbox], account:['👤 حسابي', account], admin:['🛠 الإدارة', admin]};
+
+function render() {
+  clearInterval(timer);
+  const id = ++screen;
+  nav.hidden = false;
+  nav.innerHTML = Object.entries(TABS).filter(([k]) => k !== 'admin' || isAdmin)
+    .map(([k,[label]]) => `<button data-tab="${k}" class="${k === tab ? 'on' : ''}">${label}</button>`).join('');
+  nav.querySelectorAll('button').forEach(b => b.onclick = () => { tab = b.dataset.tab; render(); });
+  TABS[tab][1](id);
+}
+
+async function start() {
+  const {session} = await ask(db.auth.getSession());
+  if (!session) return authScreen();
+  me = await ask(db.from('profiles').select('*').eq('id', session.user.id).single());
+  isAdmin = await ask(db.rpc('is_admin'));
+  $('headerAction').innerHTML = '<button id="out" class="small light">خروج</button>';
+  $('out').onclick = async () => { await db.auth.signOut(); tab = 'feed'; screen++; clearInterval(timer); authScreen(); };
+  render();
+}
+start();
+</script>
+</body>
+</html>
