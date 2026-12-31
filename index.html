@@ -5,6 +5,7 @@
   <script>
 function note(t){let d=document.getElementById('note');if(!d){d=document.createElement('div');d.id='note';d.style.cssText='position:fixed;top:0;left:0;right:0;z-index:9999;background:#ffeb3b;color:#000;padding:12px';document.body.appendChild(d)}d.textContent=t}
 window.alert=note;
+    {const f=window.fetch,log=[];window.fetch=(u,o)=>{const p=new URL(u.url||u,location.href).pathname,i=log.push('⏳ '+p)-1,show=()=>note(log.join(' | '));show();return f(u,o).then(r=>{log[i]=r.status+' '+p;show();return r},e=>{log[i]='X '+p+' '+e.message;show();throw e})}}
 window.addEventListener('error',e=>note('JS: '+e.message));
 document.addEventListener('click',e=>{if(e.target.id!=='login')return;note('جاري الدخول...');setTimeout(()=>{const d=document.getElementById('note');if(document.getElementById('login')&&d.textContent==='جاري الدخول...')note('مفيش رد من السيرفر بعد 15 ثانية')},15000)},true);
 </script>
