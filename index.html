@@ -2,6 +2,12 @@
 <html lang="ar" dir="rtl">
 <head>
 <meta charset="utf-8">
+  <script>
+function note(t){let d=document.getElementById('note');if(!d){d=document.createElement('div');d.id='note';d.style.cssText='position:fixed;top:0;left:0;right:0;z-index:9999;background:#ffeb3b;color:#000;padding:12px';document.body.appendChild(d)}d.textContent=t}
+window.alert=note;
+window.addEventListener('error',e=>note('JS: '+e.message));
+document.addEventListener('click',e=>{if(e.target.id!=='login')return;note('جاري الدخول...');setTimeout(()=>{const d=document.getElementById('note');if(document.getElementById('login')&&d.textContent==='جاري الدخول...')note('مفيش رد من السيرفر بعد 15 ثانية')},15000)},true);
+</script>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#1565c0">
 <title>صنايعي قريب</title>
