@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#1565c0">
-<title>صنايعي قريب</title>
+<title>نافورة</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <style>
 *{box-sizing:border-box}
@@ -33,7 +33,7 @@ nav button.on{color:#1565c0;font-weight:700}
 </style>
 </head>
 <body>
-<header><span>صنايعي قريب</span><span id="headerAction"></span></header>
+<header><span>نافورة</span><span id="headerAction"></span></header>
 <main id="app">جاري التحميل...</main>
 <nav id="nav" hidden></nav>
 
@@ -95,7 +95,8 @@ function authScreen() {
     <p class="muted">لو حساب جديد اكمل البيانات دي:</p>
     <input id="name" placeholder="الاسم بالكامل">
     <select id="role">${Object.entries(ROLES).map(([k,v]) => `<option value="${k}">${v}</option>`).join('')}</select>
-    <button id="signup" class="light">إنشاء حساب</button></div>`;
+    <button id="signup" class="light">إنشاء حساب</button>
+    <p class="muted"><a href="privacy.html">سياسة الخصوصية</a> · <a href="delete-account.html">حذف الحساب</a></p></div>`;
   const creds = () => ({email: $('email').value.trim(), password: $('pass').value});
   $('login').onclick = async () => { await ask(db.auth.signInWithPassword(creds())); start(); };
   $('signup').onclick = async () => {
@@ -129,7 +130,8 @@ async function feed(id) {
           ${p.user_id !== me.id ? '<button class="small light" data-report>بلاغ</button>' : ''}
         </div>
         ${p.comments.sort((a,b) => a.id - b.id).map(c => `<div class="comment"><b>${esc(c.author.full_name)}</b><br>${esc(c.body)}
-          ${c.user_id === me.id || isAdmin ? `<br><button class="small light" data-delcomment="${c.id}">حذف</button>` : ''}</div>`).join('')}
+          ${c.user_id === me.id || isAdmin ? `<br><button class="small light" data-delcomment="${c.id}">حذف</button>` : ''}
+          ${c.user_id !== me.id ? `<br><button class="small light" data-repcomment="${c.id}">بلاغ</button>` : ''}</div>`).join('')}
         <div class="row"><input maxlength="1000" placeholder="اكتب تعليق..."><button class="small" data-comment>إرسال</button></div>
       </div>`;
     }).join('') || '<p class="muted">مفيش بوستات لسه.</p>');
@@ -166,6 +168,10 @@ async function feed(id) {
       const reason = prompt('سبب البلاغ؟');
       if (reason) { await ask(db.from('reports').insert({post_id, reason})); alert('وصل البلاغ'); }
       return;
+    } else if ('repcomment' in t.dataset) {
+      const reason = prompt('سبب البلاغ؟');
+      if (reason) { await ask(db.from('reports').insert({comment_id: Number(t.dataset.repcomment), reason})); alert('وصل البلاغ'); }
+      return;
     } else return;
     render();
   });
@@ -199,13 +205,25 @@ async function profile(userId) {
   clearInterval(timer);
   const p = await ask(db.from('profiles').select('*').eq('id', userId).single());
   const photos = await ask(db.from('work_photos').select('*').eq('user_id', userId).order('id', {ascending:false}));
+  const blocked = (await ask(db.from('blocks').select('blocked_id').eq('blocked_id', userId))).length > 0;
   if (id !== screen) return;
   app.innerHTML = `<div class="card"><div class="row">${avatar(p)}<div><b>${esc(p.full_name)}</b>
       <div class="muted">${ROLES[p.role]} ${esc(p.specialty)} · ${esc(p.area)}</div></div></div>
     <div class="text">${esc(p.bio)}</div>
-    ${userId !== me.id ? '<button id="contact">💬 تواصل</button>' : ''}</div>
+    ${userId !== me.id ? `${blocked ? '' : '<button id="contact">💬 تواصل</button>'}
+      <button id="repuser" class="light">🚩 إبلاغ عن المستخدم</button>
+      <button id="block" class="light">${blocked ? 'إلغاء الحظر' : '⛔ حظر المستخدم'}</button>` : ''}</div>
     <div class="grid">${photos.map(x => `<img src="${safeUrl(x.image_url)}" alt="">`).join('')}</div>`;
   if ($('contact')) $('contact').onclick = () => chat(p);
+  if ($('repuser')) $('repuser').onclick = async () => {
+    const reason = prompt('سبب البلاغ؟');
+    if (reason) { await ask(db.from('reports').insert({reported_user_id: userId, reason})); alert('وصل البلاغ'); }
+  };
+  if ($('block')) $('block').onclick = async () => {
+    if (!blocked && !confirm('تحظر المستخدم ده؟ مش هتشوفوا رسائل ولا بوستات بعض.')) return;
+    await ask(blocked ? db.from('blocks').delete().eq('blocked_id', userId) : db.from('blocks').insert({blocked_id: userId}));
+    profile(userId);
+  };
 }
 
 // ---------- messages ----------
@@ -228,7 +246,7 @@ async function inbox(id) {
 async function chat(person) {
   const id = ++screen;
   clearInterval(timer);
-  app.innerHTML = `<div class="card"><b>${esc(person.full_name)}</b><div id="msgs"></div>
+  app.innerHTML = `<div class="card"><b id="who">${esc(person.full_name)}</b> <span class="muted">(اضغط على الاسم للإبلاغ أو الحظر)</span><div id="msgs"></div>
     <div class="row"><input id="msg" maxlength="2000" placeholder="رسالتك..."><button id="send" class="small">إرسال</button></div></div>`;
   const load = async () => {
     const list = await ask(db.from('messages').select('*')
@@ -238,6 +256,7 @@ async function chat(person) {
     $('msgs').innerHTML = list.reverse().map(m => `<div class="comment ${m.sender_id === me.id ? 'mine' : ''}">${esc(m.body)}
       <div class="muted">${when(m.created_at)}</div></div>`).join('');
   };
+  $('who').onclick = () => profile(person.id);
   $('send').onclick = async () => {
     const body = $('msg').value.trim();
     if (!body) return;
@@ -254,6 +273,8 @@ async function account(id) {
   me = await ask(db.from('profiles').select('*').eq('id', me.id).single());
   const worker = me.role !== 'customer';
   const photos = worker ? await ask(db.from('work_photos').select('*').eq('user_id', me.id).order('id', {ascending:false})) : [];
+  const blocks = await ask(db.from('blocks').select('blocked_id'));
+  const blockedPeople = blocks.length ? await ask(db.from('profiles').select('id,full_name').in('id', blocks.map(b => b.blocked_id))) : [];
   if (id !== screen) return;
   app.innerHTML = `<div class="card">
     <div class="row">${avatar(me)}<div><b>${ROLES[me.role]}</b>
@@ -267,7 +288,15 @@ async function account(id) {
     ${worker ? '<button id="loc" class="light">📍 سجل موقع شغلي (وأنت في المكان)</button>' : ''}</div>
     ${worker ? `<div class="card"><b>صور شغلك</b><input id="work" type="file" accept="image/*">
       <div class="grid">${photos.map(x => `<img src="${safeUrl(x.image_url)}" data-photo="${x.id}" alt="">`).join('')}</div>
-      <div class="muted">اضغط على الصورة لحذفها</div></div>` : ''}`;
+      <div class="muted">اضغط على الصورة لحذفها</div></div>` : ''}
+    ${blockedPeople.length ? `<div class="card"><b>المحظورين</b>${blockedPeople.map(b => `<button class="light" data-unblock="${b.id}">إلغاء حظر ${esc(b.full_name)}</button>`).join('')}</div>` : ''}
+    <div class="card"><a href="privacy.html">سياسة الخصوصية</a>
+      <button id="remove" style="background:#c62828">حذف حسابي</button></div>`;
+  app.querySelectorAll('[data-unblock]').forEach(b => b.onclick = async () => {
+    await ask(db.from('blocks').delete().eq('blocked_id', b.dataset.unblock));
+    render();
+  });
+  $('remove').onclick = deleteAccount;
   $('save').onclick = async () => {
     const changes = {full_name: $('name').value.trim(), area: $('area').value.trim(), bio: $('bio').value.trim()};
     if (worker) changes.specialty = $('spec').value || null;
@@ -293,6 +322,39 @@ async function account(id) {
   });
 }
 
+async function deleteAccount() {
+  if (!confirm('هيتم حذف حسابك وكل بياناتك نهائيًا ومش هينفع ترجعها. متأكد؟')) return;
+  // remove uploaded files first, while we are still signed in
+  for (;;) {
+    const files = await ask(db.storage.from('images').list(me.id, {limit: 100}));
+    if (!files.length) break;
+    const removed = await ask(db.storage.from('images').remove(files.map(f => `${me.id}/${f.name}`)));
+    if (!removed.length) throw new Error('تعذر حذف الصور، جرب تاني');
+  }
+  await ask(db.rpc('delete_my_account'));
+  await db.auth.signOut({scope: 'local'});
+  tab = 'feed'; screen++; clearInterval(timer); authScreen();
+  alert('تم حذف حسابك');
+}
+
+// ---------- terms ----------
+function termsScreen() {
+  nav.hidden = true;
+  app.innerHTML = `<div class="card"><h3>شروط استخدام نافورة</h3>
+    <p>قبل ما تستخدم التطبيق، وافق على الآتي:</p>
+    <ul><li>عمرك 18 سنة أو أكثر.</li>
+    <li>بياناتك وصور شغلك حقيقية وملكك.</li>
+    <li>ممنوع: الشتيمة والتحرش والتهديد، المحتوى الجنسي أو العنيف، خطاب الكراهية، النصب والإعلانات المضللة، أي نشاط غير قانوني، ونشر بيانات أو صور الغير من غير إذنهم.</li>
+    <li>الإدارة من حقها تحذف أي محتوى أو حساب مخالف.</li>
+    <li>تقدر تبلغ عن أي محتوى أو مستخدم، وتحظر أي مستخدم.</li>
+    <li>الاتفاق على الشغل والسعر بين العميل والصنايعي مباشرة.</li></ul>
+    <p><a href="privacy.html">سياسة الخصوصية</a></p>
+    <button id="accept">أوافق</button>
+    <button id="remove" class="light">لا أوافق، احذف حسابي</button></div>`;
+  $('accept').onclick = async () => { await ask(db.rpc('accept_terms')); start(); };
+  $('remove').onclick = deleteAccount;
+}
+
 // ---------- admin ----------
 async function admin(id) {
   const workers = await ask(db.from('profiles').select('*').in('role', ['craftsman','engineer']).order('created_at', {ascending:false}));
@@ -301,11 +363,24 @@ async function admin(id) {
   app.innerHTML = '<h3>الصنايعية والمهندسين</h3>' + workers.map(w => `<div class="card">
       <b data-open="${w.id}">${esc(w.full_name)}</b><div class="muted">${ROLES[w.role]} ${esc(w.specialty)} · ${esc(w.area)}</div>
       <button class="small ${w.approved ? 'light' : ''}" data-id="${w.id}" data-value="${w.approved ? '' : '1'}">${w.approved ? 'إلغاء الاعتماد' : 'اعتماد'}</button></div>`).join('')
-    + '<h3>البلاغات</h3>' + (reports.map(r => `<div class="card">${esc(r.reason)}<div class="muted">بوست رقم ${r.post_id ?? '-'}</div>
+    + '<h3>البلاغات</h3>' + (reports.map(r => `<div class="card">${esc(r.reason)}<div class="muted">${r.post_id ? 'بوست رقم ' + r.post_id : r.comment_id ? 'تعليق رقم ' + r.comment_id : 'بلاغ عن مستخدم'}</div>
+      ${r.comment_id ? `<button class="small light" data-removec="${r.comment_id}">حذف التعليق</button>` : ''}
+      ${r.reported_user_id ? `<button class="small light" data-open="${r.reported_user_id}">فتح الملف</button>
+        <button class="small light" data-ban="${r.reported_user_id}">حذف المستخدم</button>` : ''}
       ${r.post_id ? `<button class="small light" data-remove="${r.post_id}">حذف البوست</button>` : ''}</div>`).join('') || '<p class="muted">مفيش بلاغات.</p>');
   app.querySelectorAll('[data-open]').forEach(el => el.onclick = () => profile(el.dataset.open));
   app.querySelectorAll('[data-id]').forEach(b => b.onclick = async () => {
     await ask(db.rpc('set_approval', {worker: b.dataset.id, value: !!b.dataset.value}));
+    render();
+  });
+  app.querySelectorAll('[data-removec]').forEach(b => b.onclick = async () => {
+    if (!confirm('تحذف التعليق؟')) return;
+    await ask(db.from('comments').delete().eq('id', b.dataset.removec));
+    render();
+  });
+  app.querySelectorAll('[data-ban]').forEach(b => b.onclick = async () => {
+    if (!confirm('تحذف المستخدم وكل بياناته نهائيًا؟')) return;
+    await ask(db.rpc('admin_delete_user', {target: b.dataset.ban}));
     render();
   });
   app.querySelectorAll('[data-remove]').forEach(b => b.onclick = async () => {
@@ -335,6 +410,7 @@ async function start() {
   isAdmin = await ask(db.rpc('is_admin'));
   $('headerAction').innerHTML = '<button id="out" class="small light">خروج</button>';
   $('out').onclick = async () => { await db.auth.signOut(); tab = 'feed'; screen++; clearInterval(timer); authScreen(); };
+  if (!me.terms_accepted_at) return termsScreen();
   render();
 }
 start();
